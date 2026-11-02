@@ -373,7 +373,8 @@ All settings live in `.env` (see `.env.example`). Notable ones:
   `GITHUB_ISSUE_REPO` (e.g. a packaging tracker like `pgdg-packaging/pgdg-rpms`)
   for every new release/tag it discovers. One shared target for the whole app,
   not per-repository — the token needs Issues: write access on that one repo.
-  Leave either blank to disable the channel.
+  Leave either blank to disable the channel. The Telegram message for a release
+  links to its issue; if filing fails, the message goes out without the link.
 
 The daily email goes to `SMTP_RECIPIENTS` (a shared list). Telegram is where
 per-repository, per-channel routing lives. If you later want per-recipient email

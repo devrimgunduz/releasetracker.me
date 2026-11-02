@@ -39,8 +39,9 @@ def format_issue(
 
 async def create_github_issue(
     client: httpx.AsyncClient, token: str, target_repo: str, title: str, body: str
-) -> None:
-    """Raise on failure so the caller can record it and retry next cycle."""
+) -> str:
+    """Return the new issue's web URL. Raise on failure so the caller can record
+    it and retry next cycle."""
     resp = await client.post(
         f"https://api.github.com/repos/{target_repo}/issues",
         headers={
@@ -52,3 +53,4 @@ async def create_github_issue(
     )
     if resp.status_code != 201:
         raise RuntimeError(f"GitHub issues API {resp.status_code}: {resp.text[:300]}")
+    return resp.json().get("html_url", "")

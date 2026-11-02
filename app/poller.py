@@ -146,6 +146,16 @@ async def poll_all() -> None:
             if settings.request_delay_seconds:
                 await asyncio.sleep(settings.request_delay_seconds)
 
+        # Issues go first so a retried Telegram message can link to its issue.
+        # Retry anything a route wants filed but that failed last time (API error)
+        # or wasn't configured yet.
+        async with SessionFactory() as session:
+            pending_issue_ids = (
+                await session.execute(select(Release.id).where(Release.issue_filed.is_(False)))
+            ).scalars().all()
+        for release_id in pending_issue_ids:
+            await _dispatch_github_issue(client, release_id)
+
         # Retry anything still unnotified: a route can fail transiently (Telegram
         # rate limit, a network blip) or be added/re-enabled after a release was
         # already recorded. Dispatch only fires for newly created rows above, so
@@ -159,15 +169,6 @@ async def poll_all() -> None:
             if i:
                 await asyncio.sleep(TELEGRAM_SEND_DELAY)
             await _dispatch_telegram(client, release_id)
-
-        # Same idea for GitHub issues: retry anything a route wants filed but
-        # that failed last time (API error) or wasn't configured yet.
-        async with SessionFactory() as session:
-            pending_issue_ids = (
-                await session.execute(select(Release.id).where(Release.issue_filed.is_(False)))
-            ).scalars().all()
-        for release_id in pending_issue_ids:
-            await _dispatch_github_issue(client, release_id)
 
 
 async def _poll_repo(client: httpx.AsyncClient, repo_id: int, settings: Settings) -> None:
@@ -262,14 +263,15 @@ async def _poll_repo(client: httpx.AsyncClient, repo_id: int, settings: Settings
         for row in created:
             await session.refresh(row)
 
-    # Dispatch Telegram outside the write transaction. A short pause between sends
-    # keeps a repo with several new items at once from tripping Telegram's flood
-    # limit on a single chat.
+    # Dispatch outside the write transaction. A short pause between sends keeps a
+    # repo with several new items at once from tripping Telegram's flood limit on
+    # a single chat. The issue goes first so the Telegram message can link to it;
+    # if filing fails, the message still goes out, just without the link.
     for i, row in enumerate(created):
         if i:
             await asyncio.sleep(TELEGRAM_SEND_DELAY)
-        await _dispatch_telegram(client, row.id)
         await _dispatch_github_issue(client, row.id)
+        await _dispatch_telegram(client, row.id)
 
 
 async def _dispatch_telegram(client: httpx.AsyncClient, release_id: int) -> None:
@@ -320,7 +322,7 @@ async def _dispatch_telegram(client: httpx.AsyncClient, release_id: int) -> None
             return
 
         text = format_message(
-            repo.slug, repo.forge_type, row.kind, row.name, row.tag_name, row.url
+            repo.slug, repo.forge_type, row.kind, row.name, row.tag_name, row.url, row.issue_url
         )
 
         all_ok = True
@@ -358,18 +360,21 @@ async def _dispatch_github_issue(client: httpx.AsyncClient, release_id: int) -> 
         if version:
             duplicate = (
                 await session.execute(
-                    select(Release.id)
+                    select(Release.issue_url)
                     .where(
                         Release.repository_id == row.repository_id,
                         Release.id != row.id,
                         Release.tag_name == version,
                         Release.issue_filed.is_(True),
                     )
+                    .order_by(Release.issue_url.desc())  # prefer the row holding the URL
                     .limit(1)
                 )
             ).first()
             if duplicate:
                 row.issue_filed = True
+                # This row may be the one that ends up announcing the version.
+                row.issue_url = duplicate.issue_url
                 await session.commit()
                 log.info("suppressing duplicate GitHub issue for version %s (already filed)", version)
                 return
@@ -406,7 +411,7 @@ async def _dispatch_github_issue(client: httpx.AsyncClient, release_id: int) -> 
             repo.slug, repo.forge_type, row.kind, row.name, row.tag_name, row.url
         )
         try:
-            await create_github_issue(
+            row.issue_url = await create_github_issue(
                 client, settings.github_issue_token, settings.github_issue_repo, title, body
             )
         except Exception:

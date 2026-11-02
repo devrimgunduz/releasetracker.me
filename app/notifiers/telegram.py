@@ -9,7 +9,9 @@ def _escape(text: str) -> str:
     return html.escape(text or "", quote=False)
 
 
-def format_message(repo_slug: str, forge: str, kind: str, name: str, tag: str, url: str) -> str:
+def format_message(
+    repo_slug: str, forge: str, kind: str, name: str, tag: str, url: str, issue_url: str = ""
+) -> str:
     label = "release" if kind == "release" else "tag"
     title = _escape(name or tag or "(unnamed)")
     lines = [
@@ -23,6 +25,8 @@ def format_message(repo_slug: str, forge: str, kind: str, name: str, tag: str, u
         # attribute and inject Telegram HTML. The link text uses the normal escape.
         href = html.escape(url or "", quote=True)
         lines.append(f'<a href="{href}">View on {_escape(forge)}</a>')
+    if issue_url:
+        lines.append(f'<a href="{html.escape(issue_url, quote=True)}">View GitHub issue</a>')
     return "\n".join(lines)
 
 
