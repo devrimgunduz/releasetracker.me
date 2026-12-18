@@ -16,7 +16,12 @@ from .crypto import decrypt
 from .db import SessionFactory
 from .models import NotificationRoute, Release, Repository, TelegramBot, utcnow
 from .notifiers.email import build_digest_html, send_digest
-from .notifiers.github_issue import create_github_issue, format_issue
+from .notifiers.github_issue import (
+    create_github_issue,
+    format_issue,
+    issue_number,
+    update_open_issue,
+)
 from .notifiers.telegram import format_message, send_telegram
 from .providers import RateLimited, RepoRef, get_provider
 from .ssrf import SSRFGuardTransport
@@ -411,9 +416,32 @@ async def _dispatch_github_issue(client: httpx.AsyncClient, release_id: int) -> 
             repo.slug, repo.forge_type, row.kind, row.name, row.tag_name, row.url
         )
         try:
-            row.issue_url = await create_github_issue(
-                client, settings.github_issue_token, settings.github_issue_repo, title, body
-            )
+            # A flood of releases for one project shouldn't flood the tracker: if
+            # this repo's latest issue is still open, retitle it to the newest
+            # version instead of filing another.
+            previous_url = (
+                await session.execute(
+                    select(Release.issue_url)
+                    .where(
+                        Release.repository_id == row.repository_id,
+                        Release.id != row.id,
+                        Release.issue_url != "",
+                    )
+                    .order_by(Release.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            number = issue_number(previous_url or "", settings.github_issue_repo)
+            if number is not None and await update_open_issue(
+                client, settings.github_issue_token, settings.github_issue_repo,
+                number, title, body,
+            ):
+                row.issue_url = previous_url
+                log.info("updated open GitHub issue #%s for %s", number, repo.slug)
+            else:
+                row.issue_url = await create_github_issue(
+                    client, settings.github_issue_token, settings.github_issue_repo, title, body
+                )
         except Exception:
             log.exception("github issue creation failed for release id=%s", release_id)
             return  # leave issue_filed False; retry next sweep
